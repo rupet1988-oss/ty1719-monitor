@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<title>CAMERA monitor test</title>
+<style>body{font-family:sans-serif;background:#111;color:#eee;padding:20px}
+button{font-size:20px;padding:12px 24px}pre{background:#222;padding:12px;white-space:pre-wrap}</style>
+</head><body>
+<h1>TY-1719 monitor</h1>
+<p>Power on, close Capar/nRF, then tap.</p>
+<button id="btn">Connect CAMERA</button>
+<pre id="log"></pre>
+<canvas id="cv" width="320" height="240" style="display:none"></canvas>
+<script>
+const RX='6e400002-b5a3-f393-e0a9-e50e24dcca9d';
+const TX='6e400003-b5a3-f393-e0a9-e50e24dcca9d';
+let rxChar=null, mtu=120, width=192, height=160, bufferSize=5120, frames=0, mode=0;
+let recv=new Uint8Array(0), sending=Promise.resolve(), bleDevice=null;
+const logEl=document.getElementById('log');
+function log(s){logEl.textContent+=s+"\n";console.log(s);}
+function send(data){
+  sending=sending.then(async()=>{
+    const chunk=Math.min(100,Math.max(16,mtu-4));
+    for(let i=0;i<data.length;i+=chunk){
+      const part=data.slice(i,i+chunk);
+      const flag=(i+chunk<data.length)?1:0;
+      const pkt=new Uint8Array(part.length+1);
+      pkt.set(part);pkt[part.length]=flag;
+      await rxChar.writeValueWithoutResponse(pkt);
+      await new Promise(r=>setTimeout(r,3));
+    }
+  });
+  return sending;
+}
+async function makeJpeg(){
+  const cv=document.getElementById('cv');cv.width=width;cv.height=height;
+  const d=cv.getContext('2d');
+  const grad=d.createLinearGradient(0,0,0,height);
+  grad.addColorStop(0,'#1a1033');grad.addColorStop(1,'#0a2a3a');
+  d.fillStyle=grad;d.fillRect(0,0,width,height);
+  const now=new Date();
+  d.textAlign='center';
+  if(mode===0){
+    d.fillStyle='#fff';d.font='bold 44px sans-serif';
+    d.fillText(now.toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}),width/2,58);
+    d.font='15px sans-serif';d.fillStyle='#9fd8ff';
+    d.fillText((now.getMonth()+1)+'/'+now.getDate()+' ('+'SMTWTFS'[now.getDay()]+')',width/2,82);
+    d.fillStyle='#ffe14d';d.font='bold 34px sans-serif';
+    d.fillText('72.2 kg',width/2,128);
+    d.font='14px sans-serif';d.fillStyle='#ccc';
+    d.fillText('12/23  goal 69.9, -2.3',width/2,152);
+  }else if(mode===1){
+    d.fillStyle='#fff';d.font='bold 52px sans-serif';
+    d.fillText(now.toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}),width/2,90);
+    d.font='20px sans-serif';d.fillStyle='#9fd8ff';
+    d.fillText((now.getMonth()+1)+'/'+now.getDate()+' ('+'SMTWTFS'[now.getDay()]+')',width/2,128);
+  }else if(mode===2){
+    d.fillStyle='#9fd8ff';d.font='bold 20px sans-serif';
+    d.fillText('next',width/2,50);
+    d.fillStyle='#fff';d.font='bold 24px sans-serif';
+    d.fillText('12/28 17:30',width/2,92);
+    d.font='18px sans-serif';d.fillText('Tomoshibi clinic',width/2,122);
+    d.fillStyle='#ffe14d';d.font='16px sans-serif';
+    d.fillText('meds 20:00',width/2,156);
+  }else{
+    const colors=['#f00','#ffa500','#ff0','#0c0','#00a0ff','#8000ff','#ff00cc','#fff'];
+    const bw=Math.max(1,Math.floor(width/colors.length));
+    colors.forEach((c,i)=>{d.fillStyle=c;d.fillRect(i*bw,0,bw,Math.floor(height/2));});
+    d.fillStyle='#fff';d.font='18px sans-serif';
+    d.fillText('Muse test',width/2,Math.floor(height/2)+36);
+  }
+  d.fillStyle='#888';d.font='12px sans-serif';
+  d.fillText('●'.repeat(mode+1)+'○'.repeat(3-mode),width/2,height-10);
+  d.textAlign='left';
+  for(let q=0.8;q>0;q-=0.1){
+    const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',q));
+    const buf=new Uint8Array(await blob.arrayBuffer());
+    if(buf.length<=Math.max(1000,bufferSize-100))return buf;
+  }
+  const blob=await new Promise(r=>cv.toBlob(r,'image/jpeg',0.1));
+  return new Uint8Array(await blob.arrayBuffer());
+}
+async function handle(msg){
+  const idx=msg.findIndex((b,i)=>b===0xAA&&msg[i+1]===0x55);
+  if(idx>0){log('prefix skipped: '+idx+' bytes');msg=msg.slice(idx);}
+  if(msg.length<3||msg[0]!==0xAA||msg[1]!==0x55){log('unknown: '+[...msg].map(b=>b.toString(16).padStart(2,'0')).join(' '));return;}
+  const cmd=msg[2],p=msg.slice(3);
+  if(cmd===0x01){
+    if(p.length>=9){
+      const dv=new DataView(p.buffer,p.byteOffset,p.byteLength);
+      width=dv.getInt16(0,true);height=dv.getInt16(2,true);
+      const rot=p[4];bufferSize=dv.getInt32(5,true);
+      log('OPEN_CAMERA width='+width+' height='+height+' rotation='+rot+' bufferSize='+bufferSize);
+    }else log('OPEN_CAMERA short');
+    await send(new Uint8Array([0xAA,0x55,0x01,0x01]));
+  }else if(cmd===0x03){
+    const jpg=await makeJpeg();frames++;
+    if(frames<=3||frames%30===0)log('SEND_IMAGE -> JPEG '+jpg.length+' bytes (frame '+frames+')');
+    await send(jpg);
+  }else if(cmd===0xF7&&p.length>=2){
+    const dv=new DataView(p.buffer,p.byteOffset,p.byteLength);
+    mtu=dv.getInt16(0,true);log('MTU_CHANGED -> '+mtu);
+  }else if(cmd===0x07){
+    mode=(mode+1)%4;
+    log('button -> mode '+mode);
+    await send(new Uint8Array([0xaa,0x55,cmd,0x01]));
+  }else{
+    log('command 0x'+cmd.toString(16).padStart(2,'0'));
+  }
+}
+log('ready bluetooth='+(!!navigator.bluetooth));
+document.getElementById('btn').onclick=async()=>{
+  try{
+    if(!navigator.bluetooth){log('Web Bluetooth unavailable in this browser');return;}
+    log('selecting...');
+    const device=await navigator.bluetooth.requestDevice({
+      filters:[{name:'CAMERA'}],optionalServices:['6e400001-b5a3-f393-e0a9-e50e24dcca9d']});
+    log('found: '+device.name);
+    bleDevice=device;
+    device.addEventListener('gattserverdisconnected',async()=>{
+      log('disconnected, reconnecting');
+      for(let i=0;i<30;i++){
+        try{await connectGatt();log('reconnected');return;}
+        catch(e){await new Promise(r=>setTimeout(r,2000));}
+      }
+      log('reconnect failed');
+    });
+    await connectGatt();
+    log('waiting for device...');
+  }catch(err){log('error: '+err.message);}
+};
+async function connectGatt(){
+    const device=bleDevice;
+    const server=await device.gatt.connect();
+    const svc=await server.getPrimaryService('6e400001-b5a3-f393-e0a9-e50e24dcca9d');
+    rxChar=await svc.getCharacteristic(RX);
+    const txChar=await svc.getCharacteristic(TX);
+    await txChar.startNotifications();
+    txChar.addEventListener('characteristicvaluechanged',e=>{
+      const dv=e.target.value;const v=new Uint8Array(dv.buffer,dv.byteOffset,dv.byteLength);
+      if(!v.length)return;
+      const flag=v[v.length-1];
+      const merged=new Uint8Array(recv.length+v.length-1);
+      merged.set(recv);merged.set(v.slice(0,-1),recv.length);recv=merged;
+      if(flag===0){const msg=recv;recv=new Uint8Array(0);handle(msg);}
+    });
+    log('connected');
+    await send(new Uint8Array([0xAA,0x55,0xF4,0x01]));
+}
+</script></body></html>
